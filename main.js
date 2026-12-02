@@ -1,0 +1,935 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ---------------------------------------------------------------------------
+// Physical / numerical constants (scene units: 1 unit ≈ 1 m · scale)
+// ---------------------------------------------------------------------------
+const C = 20;               // speed of sound in scene units per second
+const SOUND_MS = 343;       // for the readout only
+const R_MAX = 120;          // wavefronts are dropped beyond this radius
+const T_MAX = R_MAX / C;    // max pulse age kept (6 s)
+const DT_EMIT = 0.1;        // pulse emission interval
+const MAX_EM = 64;          // >= T_MAX / DT_EMIT
+const SHELL_EVERY = 3;      // draw a wavefront for every n-th pulse
+const RAY_EVERY = 4;        // draw rays for every n-th pulse
+const MACH_MAX = 3;
+const ACCEL = 0.7;          // Mach per second the engine can change
+
+// ---------------------------------------------------------------------------
+// Renderer, scene, camera, controls
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070b12);
+scene.fog = new THREE.Fog(0x070b12, 220, 420);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 2000);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.screenSpacePanning = true;
+controls.maxDistance = 600;
+controls.minDistance = 8;
+
+const VIEWS = {
+  physical:  { pos: new THREE.Vector3(55, 60, 105), target: new THREE.Vector3(-20, 0, 0) },
+  spacetime: { pos: new THREE.Vector3(30, 20, 190), target: new THREE.Vector3(-40, -45, 0) },
+};
+function setView(name) {
+  camera.position.copy(VIEWS[name].pos);
+  controls.target.copy(VIEWS[name].target);
+  controls.update();
+}
+setView('physical');
+
+scene.add(new THREE.HemisphereLight(0xbfd7ff, 0x1a1410, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(30, 60, 25);
+scene.add(sun);
+
+// ---------------------------------------------------------------------------
+// Fighter jet (built from primitives, nose points to +x)
+// ---------------------------------------------------------------------------
+function buildJet() {
+  const g = new THREE.Group();
+  const metal = new THREE.MeshStandardMaterial({ color: 0x9aa6b4, metalness: 0.55, roughness: 0.38 });
+  const dark  = new THREE.MeshStandardMaterial({ color: 0x343b45, metalness: 0.7, roughness: 0.45 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0x1b2b44, metalness: 0.9, roughness: 0.08, emissive: 0x0a1a33 });
+
+  const fus = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.72, 7, 24), metal);
+  fus.rotation.z = -Math.PI / 2; g.add(fus);
+
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.55, 2.8, 24), metal);
+  nose.rotation.z = -Math.PI / 2; nose.position.x = 3.5 + 1.4; g.add(nose);
+
+  const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.55, 0.9, 24, 1, true), dark);
+  nozzle.rotation.z = -Math.PI / 2; nozzle.position.x = -3.95; g.add(nozzle);
+
+  const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.5, 20, 14), glass);
+  canopy.scale.set(2.0, 0.85, 0.75); canopy.position.set(2.3, 0.45, 0); g.add(canopy);
+
+  // intakes
+  for (const s of [-1, 1]) {
+    const intake = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.55, 0.45), dark);
+    intake.position.set(0.4, -0.15, s * 0.78); g.add(intake);
+  }
+
+  const flat = (pts, depth) => {
+    const sh = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
+    const geo = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: false });
+    geo.translate(0, 0, -depth / 2);
+    return geo;
+  };
+  // delta wing (shape in x/y, rotated to x/z)
+  const wing = new THREE.Mesh(flat([[1.8, 0], [-2.4, 4.6], [-3.3, 4.6], [-3.0, 0], [-3.3, -4.6], [-2.4, -4.6]], 0.14), metal);
+  wing.rotation.x = Math.PI / 2; wing.position.y = -0.1; g.add(wing);
+  // horizontal stabiliser
+  const stab = new THREE.Mesh(flat([[-2.6, 0], [-3.9, 2.1], [-4.4, 2.1], [-4.2, 0], [-4.4, -2.1], [-3.9, -2.1]], 0.1), metal);
+  stab.rotation.x = Math.PI / 2; stab.position.y = 0.05; g.add(stab);
+  // twin canted tail fins
+  for (const s of [-1, 1]) {
+    const fin = new THREE.Mesh(flat([[-1.7, 0], [-3.5, 2.5], [-4.0, 2.5], [-3.8, 0]], 0.1), metal);
+    fin.position.set(0, 0.35, s * 0.55); fin.rotation.x = s * 0.25; g.add(fin);
+  }
+  // afterburner flame
+  const flameMat = new THREE.MeshBasicMaterial({ color: 0xff8a3a, transparent: true, opacity: 0.85,
+    blending: THREE.AdditiveBlending, depthWrite: false });
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.5, 1, 20, 1, true), flameMat);
+  flame.rotation.z = Math.PI / 2;  // apex points to -x
+  const flameCore = new THREE.Mesh(new THREE.ConeGeometry(0.28, 1, 16, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xbfe0ff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
+  flameCore.rotation.z = Math.PI / 2;
+  const flameGroup = new THREE.Group();
+  flameGroup.add(flame, flameCore);
+  flameGroup.position.x = -4.4;
+  g.add(flameGroup);
+  g.userData.flame = flameGroup;
+  return g;
+}
+const jet = buildJet();
+scene.add(jet);
+
+// ---------------------------------------------------------------------------
+// Pressure field slice: superposition of retarded Green's functions
+//   p(x,t) = Σ_k f(|x − x_k| − c (t − τ_k)) / (4π|x − x_k|)
+// evaluated per pixel on the horizontal plane through the jet.
+// ---------------------------------------------------------------------------
+const emUniform = Array.from({ length: MAX_EM }, () => new THREE.Vector4());
+const fieldMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  uniforms: {
+    uEm: { value: emUniform }, uCount: { value: 0 }, uC: { value: C },
+    uW: { value: 0.85 }, uGain: { value: 1.4 }, uOpacity: { value: 1 }, uRmax: { value: R_MAX },
+  },
+  vertexShader: /* glsl */`
+    varying vec2 vP;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vP = wp.xz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: /* glsl */`
+    uniform vec4 uEm[${MAX_EM}];
+    uniform int uCount;
+    uniform float uC, uW, uGain, uOpacity, uRmax;
+    varying vec2 vP;
+    void main() {
+      float p = 0.0;
+      for (int i = 0; i < ${MAX_EM}; i++) {
+        if (i >= uCount) break;
+        vec4 e = uEm[i];
+        float r = length(vP - e.xy);
+        float s = (r - uC * e.z) / uW;           // distance from the characteristic surface
+        if (abs(s) < 4.0) {
+          float pulse = 2.33 * s * exp(-s * s);   // N-wave-like pulse (compression leads)
+          p += pulse * 10.0 / (r + 10.0);         // geometric spreading ~ 1/r (regularised)
+        }
+      }
+      float v = tanh(p * uGain);
+      vec3 hot = vec3(1.0, 0.42, 0.24), cold = vec3(0.30, 0.55, 1.0);
+      vec3 col = v > 0.0 ? hot : cold;
+      float d = length(vP);
+      float edge = 1.0 - smoothstep(uRmax * 0.85, uRmax * 1.05, d);
+      float a = (abs(v) * 0.9 + 0.035) * edge * uOpacity;
+      gl_FragColor = vec4(mix(vec3(0.12, 0.16, 0.24), col, min(abs(v) * 1.5, 1.0)), a);
+    }`,
+});
+const field = new THREE.Mesh(new THREE.PlaneGeometry(2 * R_MAX + 20, 2 * R_MAX + 20, 1, 1), fieldMat);
+field.rotation.x = -Math.PI / 2;
+field.renderOrder = 1;
+scene.add(field);
+
+// ---------------------------------------------------------------------------
+// Ground grid that scrolls backwards (we ride along with the jet)
+// ---------------------------------------------------------------------------
+const groundMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { uOff: { value: 0 }, uOpacity: { value: 1 } },
+  vertexShader: `varying vec2 vW; void main(){ vec4 wp = modelMatrix*vec4(position,1.0); vW = wp.xz; gl_Position = projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `
+    varying vec2 vW; uniform float uOff, uOpacity;
+    void main(){
+      vec2 p = vec2(vW.x + uOff, vW.y) / 10.0;
+      vec2 g = abs(fract(p - 0.5) - 0.5) / fwidth(p);
+      float l = 1.0 - min(min(g.x, g.y), 1.0);
+      float fade = 1.0 - smoothstep(70.0, 170.0, length(vW));
+      gl_FragColor = vec4(0.33, 0.43, 0.58, l * 0.32 * fade * uOpacity);
+    }`,
+});
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), groundMat);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -45;
+scene.add(ground);
+
+// ---------------------------------------------------------------------------
+// Wavefront shells (physical view) and characteristic cones (spacetime view)
+// ---------------------------------------------------------------------------
+function rimMaterial(color) {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+    uniforms: { uColor: { value: new THREE.Color(color) }, uOpacity: { value: 0.5 } },
+    vertexShader: `
+      varying vec3 vN; varying vec3 vV;
+      void main(){
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor; uniform float uOpacity;
+      varying vec3 vN; varying vec3 vV;
+      void main(){
+        float f = 1.0 - abs(dot(normalize(vN), normalize(vV)));
+        float a = uOpacity * (0.06 + 0.94 * pow(f, 3.0));
+        gl_FragColor = vec4(uColor, a);
+      }`,
+  });
+}
+const sphereGeo = new THREE.SphereGeometry(1, 48, 32);
+const coneGeo = new THREE.ConeGeometry(1, 1, 64, 1, true);
+coneGeo.rotateX(Math.PI);          // apex down
+coneGeo.translate(0, -0.5, 0);     // base at y = 0, apex at y = -1
+const N_SHELL = Math.ceil(MAX_EM / SHELL_EVERY) + 1;
+const shells = [], cones = [];
+for (let i = 0; i < N_SHELL; i++) {
+  const s = new THREE.Mesh(sphereGeo, rimMaterial(0x6fd8ff)); s.visible = false; s.renderOrder = 2;
+  const c = new THREE.Mesh(coneGeo, rimMaterial(0x6fd8ff));   c.visible = false; c.renderOrder = 2;
+  shells.push(s); cones.push(c); scene.add(s, c);
+}
+
+// ---------------------------------------------------------------------------
+// Characteristic rays: straight lines x = x_k + c (t − τ_k) n from each emission
+// ---------------------------------------------------------------------------
+const N_RAY_EM = Math.ceil(MAX_EM / RAY_EVERY) + 1;
+const MAX_DIRS = 32 + 8;
+const rayPos = new Float32Array(N_RAY_EM * MAX_DIRS * 2 * 3);
+const rayCol = new Float32Array(N_RAY_EM * MAX_DIRS * 2 * 3);
+const rayGeo = new THREE.BufferGeometry();
+rayGeo.setAttribute('position', new THREE.BufferAttribute(rayPos, 3).setUsage(THREE.DynamicDrawUsage));
+rayGeo.setAttribute('color', new THREE.BufferAttribute(rayCol, 3).setUsage(THREE.DynamicDrawUsage));
+const rays = new THREE.LineSegments(rayGeo, new THREE.LineBasicMaterial({
+  vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+rays.frustumCulled = false; rays.renderOrder = 3;
+scene.add(rays);
+
+const tipPos = new Float32Array(N_RAY_EM * MAX_DIRS * 3);
+const tipCol = new Float32Array(N_RAY_EM * MAX_DIRS * 3);
+const tipGeo = new THREE.BufferGeometry();
+tipGeo.setAttribute('position', new THREE.BufferAttribute(tipPos, 3).setUsage(THREE.DynamicDrawUsage));
+tipGeo.setAttribute('color', new THREE.BufferAttribute(tipCol, 3).setUsage(THREE.DynamicDrawUsage));
+const tips = new THREE.Points(tipGeo, new THREE.PointsMaterial({
+  size: 0.9, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+tips.frustumCulled = false; tips.renderOrder = 3;
+scene.add(tips);
+
+let dirs = [];
+function buildDirs(n) {
+  dirs = [];
+  for (let i = 0; i < n; i++) {                      // horizontal fan (lies in the field slice)
+    const a = (i / n) * Math.PI * 2;
+    dirs.push({ x: Math.cos(a), y: 0, z: Math.sin(a), vertical: false });
+  }
+  const nv = Math.max(4, Math.round(n / 4));          // vertical fan to show the 3-D nature
+  for (let i = 0; i < nv; i++) {
+    const a = ((i + 0.5) / nv) * Math.PI * 2;
+    if (Math.abs(Math.sin(a)) < 0.2) continue;
+    dirs.push({ x: Math.cos(a), y: Math.sin(a), z: 0, vertical: true });
+  }
+}
+buildDirs(16);
+
+// flight path / worldline through the emission points
+const pathPos = new Float32Array((MAX_EM + 1) * 3);
+const pathGeo = new THREE.BufferGeometry();
+pathGeo.setAttribute('position', new THREE.BufferAttribute(pathPos, 3).setUsage(THREE.DynamicDrawUsage));
+const path = new THREE.Line(pathGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 }));
+path.frustumCulled = false;
+const pathDots = new THREE.Points(pathGeo, new THREE.PointsMaterial({ color: 0xffe2a8, size: 0.7, transparent: true, opacity: 0.8 }));
+pathDots.frustumCulled = false;
+scene.add(path, pathDots);
+
+// ---------------------------------------------------------------------------
+// Theoretical (steady-state) Mach cone, half-angle μ = asin(1/M)
+// ---------------------------------------------------------------------------
+const machGeo = new THREE.ConeGeometry(1, 1, 96, 1, true);
+machGeo.translate(0, -0.5, 0);     // apex at origin, opening towards −y
+machGeo.rotateZ(-Math.PI / 2);     // −y → −x : opens behind the jet
+const machMat = rimMaterial(0xff7a4a);
+const machCone = new THREE.Mesh(machGeo, machMat);
+machCone.renderOrder = 2;
+scene.add(machCone);
+const machEdgeGeo = new THREE.BufferGeometry().setFromPoints([
+  new THREE.Vector3(0, 0, 0), new THREE.Vector3(-1, 1, 0), new THREE.Vector3(0, 0, 0), new THREE.Vector3(-1, -1, 0),
+  new THREE.Vector3(0, 0, 0), new THREE.Vector3(-1, 0, 1), new THREE.Vector3(0, 0, 0), new THREE.Vector3(-1, 0, -1),
+]);
+const machEdges = new THREE.LineSegments(machEdgeGeo, new THREE.LineDashedMaterial({
+  color: 0xff8a63, dashSize: 2, gapSize: 1.5, transparent: true, opacity: 0.9 }));
+machEdges.computeLineDistances();
+scene.add(machEdges);
+
+// ---------------------------------------------------------------------------
+// Spacetime labels (time axis runs downward into the past)
+// ---------------------------------------------------------------------------
+function makeLabel(text, color = '#cfe3ff', h = 3) {
+  const cv = document.createElement('canvas');
+  const ctx = cv.getContext('2d');
+  const fs = 56, font = `600 ${fs}px ui-sans-serif, system-ui, sans-serif`;
+  ctx.font = font;
+  cv.width = Math.ceil(ctx.measureText(text).width + 24); cv.height = Math.ceil(fs * 1.35);
+  ctx.font = font; ctx.fillStyle = color; ctx.textBaseline = 'middle';
+  ctx.fillText(text, 12, cv.height / 2);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false }));
+  spr.scale.set(h * cv.width / cv.height, h, 1);
+  spr.center.set(0, 0.5);
+  spr.renderOrder = 10;
+  return spr;
+}
+const timeLabels = [];
+for (let s = 0; s <= Math.floor(T_MAX); s++) {
+  const l = makeLabel(s === 0 ? 'now  (t)' : `t − ${s} s`, s === 0 ? '#ffcf6b' : '#9fb3cf');
+  l.userData.age = s; timeLabels.push(l); scene.add(l);
+}
+const axisLabel = makeLabel('time ↓ past  ·  cones = characteristic surfaces', '#6fd8ff', 3.2);
+scene.add(axisLabel);
+
+// ---------------------------------------------------------------------------
+// Simulation state
+// ---------------------------------------------------------------------------
+const state = {
+  t: 0, X: 0, M: 0.6, target: 0.6, lastEmit: 0, k: 0,
+  paused: false, timeScale: 1, morph: 0, morphTarget: 0,
+  show: { field: true, shells: true, rays: true, cone: true, ground: true },
+};
+const emissions = [];   // { x: world x of emission, t: emission time, k: index }
+
+function step(dt) {
+  const dM = THREE.MathUtils.clamp(state.target - state.M, -ACCEL * dt, ACCEL * dt);
+  state.M += dM;
+  const v = state.M * C;
+  state.X += v * dt;
+  state.t += dt;
+  while (state.t - state.lastEmit >= DT_EMIT) {
+    state.lastEmit += DT_EMIT;
+    emissions.push({ x: state.X - v * (state.t - state.lastEmit), t: state.lastEmit, k: state.k++ });
+  }
+  while (emissions.length && (state.t - emissions[0].t > T_MAX || emissions.length > MAX_EM)) emissions.shift();
+}
+// warm up so the scene starts populated
+for (let i = 0; i < T_MAX * 60; i++) step(1 / 60);
+
+// ---------------------------------------------------------------------------
+// Per-frame visual update
+// ---------------------------------------------------------------------------
+const tmpColor = new THREE.Color();
+function updateVisuals() {
+  const m = state.morph;                 // 0 = physical space, 1 = spacetime
+  const smooth = m * m * (3 - 2 * m);
+  const n = emissions.length;
+
+  // field uniforms
+  for (let i = 0; i < MAX_EM; i++) {
+    if (i < n) { const e = emissions[i]; emUniform[i].set(e.x - state.X, 0, state.t - e.t, 0); }
+  }
+  fieldMat.uniforms.uCount.value = n;
+  field.visible = state.show.field;
+
+  groundMat.uniforms.uOff.value = state.X % 10;
+  groundMat.uniforms.uOpacity.value = 1 - smooth;
+  ground.visible = state.show.ground && smooth < 0.99;
+
+  // shells and spacetime cones
+  let si = 0;
+  for (let i = n - 1; i >= 0 && si < N_SHELL; i--) {
+    const e = emissions[i];
+    if (e.k % SHELL_EVERY) continue;
+    const age = state.t - e.t, r = C * age, x = e.x - state.X;
+    if (r < 0.3) continue;
+    const fade = Math.pow(1 - age / T_MAX, 0.8);
+    const sphere = shells[si], cone = cones[si];
+    sphere.position.set(x, 0, 0); sphere.scale.setScalar(r);
+    sphere.material.uniforms.uOpacity.value = 0.42 * fade * (1 - smooth);
+    sphere.visible = state.show.shells && smooth < 0.99;
+    cone.position.set(x, 0, 0); cone.scale.set(r, r, r);   // apex at (x, −c·age): emission event in spacetime
+    cone.material.uniforms.uOpacity.value = 0.5 * fade * smooth;
+    cone.visible = state.show.shells && smooth > 0.01;
+    si++;
+  }
+  for (; si < N_SHELL; si++) { shells[si].visible = false; cones[si].visible = false; }
+
+  // characteristic rays
+  let vi = 0, ti = 0;
+  if (state.show.rays) {
+    for (let i = n - 1; i >= 0; i--) {
+      const e = emissions[i];
+      if (e.k % RAY_EVERY) continue;
+      const age = state.t - e.t, r = C * age, x0 = e.x - state.X;
+      const y0 = -r * smooth;                        // in spacetime the ray starts at the emission event
+      const fade = Math.pow(1 - age / T_MAX, 0.7);
+      for (const d of dirs) {
+        const w = d.vertical ? (1 - smooth) * 0.8 : 1;
+        if (w <= 0.001) continue;
+        const tx = x0 + r * d.x, ty = r * d.y * (1 - smooth), tz = r * d.z;
+        const sy = d.vertical ? 0 : y0;
+        rayPos.set([x0, sy, 0, tx, ty, tz], vi * 3);
+        tmpColor.setRGB(1.0, 0.78, 0.36).multiplyScalar(0.55 * fade * w);
+        rayCol.set([tmpColor.r * 0.4, tmpColor.g * 0.4, tmpColor.b * 0.4, tmpColor.r, tmpColor.g, tmpColor.b], vi * 3);
+        vi += 2;
+        tipPos.set([tx, ty, tz], ti * 3);
+        tipCol.set([fade * w, fade * w * 0.95, fade * w * 0.8], ti * 3);
+        ti++;
+      }
+    }
+  }
+  rayGeo.setDrawRange(0, vi); rayGeo.attributes.position.needsUpdate = true; rayGeo.attributes.color.needsUpdate = true;
+  tipGeo.setDrawRange(0, ti); tipGeo.attributes.position.needsUpdate = true; tipGeo.attributes.color.needsUpdate = true;
+
+  // flight path (physical) / worldline of the source (spacetime)
+  for (let i = 0; i < n; i++) {
+    const e = emissions[i];
+    pathPos.set([e.x - state.X, -C * (state.t - e.t) * smooth, 0], i * 3);
+  }
+  pathPos.set([0, 0, 0], n * 3);
+  pathGeo.setDrawRange(0, n + 1); pathGeo.attributes.position.needsUpdate = true;
+
+  // Mach cone (only meaningful in physical space for M > 1)
+  const M = state.M;
+  const oldestAge = n ? state.t - emissions[0].t : 0;
+  const coneOn = state.show.cone && M > 1.005 && smooth < 0.99;
+  machCone.visible = machEdges.visible = coneOn;
+  if (coneOn) {
+    const L = Math.min(oldestAge * C * (M * M - 1) / M, 2.2 * R_MAX);
+    const R = L / Math.sqrt(M * M - 1);            // L · tan μ
+    machCone.scale.set(L, R, R);                     // after rotation: x = axis length
+    machMat.uniforms.uOpacity.value = 0.35 * Math.min(1, (M - 1) * 8) * (1 - smooth);
+    machEdges.scale.set(L, R, R);
+    machEdges.material.opacity = 0.9 * (1 - smooth);
+  }
+
+  // time labels in spacetime view
+  for (const l of timeLabels) {
+    const age = l.userData.age;
+    let x = 0;
+    if (age > 0) {
+      const e = emissions.find(e => state.t - e.t <= age + 1e-6);
+      x = e ? e.x - state.X : 0;
+    }
+    l.position.set(x + 3, -C * age * smooth, 0);
+    l.material.opacity = smooth;
+    l.visible = smooth > 0.02 && age <= oldestAge + 0.05;
+  }
+  axisLabel.position.set(-R_MAX * 0.95, 6, 0);
+  axisLabel.material.opacity = smooth;
+  axisLabel.visible = smooth > 0.02;
+
+  // jet & flame
+  const fl = jet.userData.flame;
+  const thrust = 0.6 + Math.min(state.M, MACH_MAX) * 1.1 + Math.max(0, state.target - state.M) * 3;
+  const flick = 1 + 0.08 * Math.sin(performance.now() * 0.05) + 0.05 * Math.sin(performance.now() * 0.13);
+  fl.scale.set(thrust * flick, 1, 1);
+  fl.children[0].position.x = -0.5;    // unit cones are centred; shift so the base sits at the nozzle
+  fl.children[1].scale.y = 0.7;
+  fl.children[1].position.x = -0.35;
+  fl.visible = state.M > 0.02;
+}
+
+// ---------------------------------------------------------------------------
+// Knob UI
+// ---------------------------------------------------------------------------
+const knob = document.getElementById('knob');
+const A0 = -135, A1 = 135;
+const polar = (a, r) => { const t = (a - 90) * Math.PI / 180; return [100 + r * Math.cos(t), 100 + r * Math.sin(t)]; };
+const arc = (a0, a1, r) => {
+  const [x0, y0] = polar(a0, r), [x1, y1] = polar(a1, r);
+  return `M ${x0} ${y0} A ${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1} ${y1}`;
+};
+const valToAng = v => A0 + (v / MACH_MAX) * (A1 - A0);
+function drawKnobStatic() {
+  let s = `<path d="${arc(A0, A1, 82)}" stroke="rgba(140,170,210,.22)" stroke-width="9" fill="none" stroke-linecap="round"/>`;
+  s += `<path d="${arc(valToAng(1), A1, 82)}" stroke="rgba(255,106,61,.25)" stroke-width="9" fill="none" stroke-linecap="round"/>`;
+  for (let v = 0; v <= MACH_MAX + 1e-9; v += 0.25) {
+    const a = valToAng(v), major = Math.abs(v - Math.round(v * 2) / 2) < 1e-6;
+    const [x0, y0] = polar(a, major ? 63 : 67), [x1, y1] = polar(a, 72);
+    s += `<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="${v === 1 ? '#ff8a63' : 'rgba(200,215,235,.5)'}" stroke-width="${major ? 2 : 1}"/>`;
+    if (Number.isInteger(v)) {
+      const [lx, ly] = polar(a, 52);
+      s += `<text x="${lx}" y="${ly}" fill="${v === 1 ? '#ff8a63' : '#8496ae'}" font-size="13" text-anchor="middle" dominant-baseline="central" font-family="system-ui">${v}</text>`;
+    }
+  }
+  s += `<circle cx="100" cy="100" r="38" fill="#141c2a" stroke="rgba(140,170,210,.35)"/>`;
+  s += `<path id="kVal" stroke="#ffcf6b" stroke-width="9" fill="none" stroke-linecap="round"/>`;
+  s += `<path id="kCur" stroke="#6fd8ff" stroke-width="3" fill="none" stroke-linecap="round"/>`;
+  s += `<line id="kPtr" x1="100" y1="100" x2="100" y2="70" stroke="#ffcf6b" stroke-width="4" stroke-linecap="round"/>`;
+  s += `<text x="100" y="118" fill="#8496ae" font-size="10" text-anchor="middle" font-family="system-ui" letter-spacing="1.5">MACH</text>`;
+  knob.innerHTML = s;
+}
+drawKnobStatic();
+const kVal = knob.querySelector('#kVal'), kCur = knob.querySelector('#kCur'), kPtr = knob.querySelector('#kPtr');
+function setTarget(v) {
+  state.target = THREE.MathUtils.clamp(Math.round(v * 100) / 100, 0, MACH_MAX);
+  const a = valToAng(state.target);
+  kVal.setAttribute('d', state.target > 0.005 ? arc(A0, a, 82) : '');
+  const [x, y] = polar(a, 34);
+  kPtr.setAttribute('x2', x); kPtr.setAttribute('y2', y);
+  knob.setAttribute('aria-valuenow', state.target.toFixed(2));
+}
+setTarget(state.target);
+
+let dragging = false;
+function knobFromEvent(ev) {
+  const r = knob.getBoundingClientRect();
+  const dx = ev.clientX - (r.left + r.width / 2), dy = ev.clientY - (r.top + r.height / 2);
+  const a = THREE.MathUtils.clamp(Math.atan2(dx, -dy) * 180 / Math.PI, A0, A1);   // 0° = up, clockwise positive
+  const v = (a - A0) / (A1 - A0) * MACH_MAX;
+  // while dragging, don't let the pointer jump across the dead zone at the bottom (0 ↔ max)
+  if (ev.type === 'pointermove' && Math.abs(v - state.target) > MACH_MAX * 0.6) return;
+  setTarget(v);
+}
+knob.addEventListener('pointerdown', ev => { dragging = true; knob.setPointerCapture(ev.pointerId); knobFromEvent(ev); ev.preventDefault(); });
+knob.addEventListener('pointermove', ev => { if (dragging) knobFromEvent(ev); });
+knob.addEventListener('pointerup', () => { dragging = false; });
+knob.addEventListener('pointercancel', () => { dragging = false; });
+knob.addEventListener('wheel', ev => { ev.preventDefault(); setTarget(state.target - Math.sign(ev.deltaY) * 0.05); }, { passive: false });
+
+// ---------------------------------------------------------------------------
+// Panel controls
+// ---------------------------------------------------------------------------
+const $ = id => document.getElementById(id);
+const bindToggle = (id, key) => $(id).addEventListener('change', e => { state.show[key] = e.target.checked; });
+bindToggle('tgField', 'field'); bindToggle('tgShells', 'shells'); bindToggle('tgRays', 'rays');
+bindToggle('tgCone', 'cone'); bindToggle('tgGround', 'ground');
+
+$('slTime').addEventListener('input', e => { state.timeScale = +e.target.value; $('oTime').textContent = state.timeScale.toFixed(2) + '×'; });
+$('slGain').addEventListener('input', e => { fieldMat.uniforms.uGain.value = +e.target.value; $('oGain').textContent = (+e.target.value).toFixed(1); });
+$('slRays').addEventListener('input', e => { buildDirs(+e.target.value); $('oRays').textContent = e.target.value; });
+
+function togglePause() { state.paused = !state.paused; $('btnPause').textContent = state.paused ? 'Play' : 'Pause'; $('btnPause').classList.toggle('on', state.paused); }
+function toggleMode() {
+  state.morphTarget = state.morphTarget ? 0 : 1;
+  const st = state.morphTarget === 1;
+  $('btnMode').classList.toggle('on', st);
+  $('modeName').textContent = st ? 'Spacetime (x, t, z) — air frame' : 'Physical space (x, y, z)';
+  setView(st ? 'spacetime' : 'physical');
+}
+$('btnPause').addEventListener('click', togglePause);
+$('btnMode').addEventListener('click', toggleMode);
+$('btnView').addEventListener('click', () => setView(state.morphTarget ? 'spacetime' : 'physical'));
+
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'ArrowUp' || e.code === 'ArrowRight') { setTarget(state.target + 0.05); e.preventDefault(); }
+  else if (e.code === 'ArrowDown' || e.code === 'ArrowLeft') { setTarget(state.target - 0.05); e.preventDefault(); }
+  else if (e.code === 'Space') { togglePause(); e.preventDefault(); }
+  else if (e.code === 'KeyV') toggleMode();
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------------------------------------------------------------------------
+// Readout
+// ---------------------------------------------------------------------------
+let lastReadout = 0;
+function updateReadout(now) {
+  if (now - lastReadout < 80) return;
+  lastReadout = now;
+  const M = state.M;
+  kCur.setAttribute('d', M > 0.005 ? arc(A0, valToAng(Math.min(M, MACH_MAX)), 92) : '');
+  $('rMach').innerHTML = `${M.toFixed(2)}<small>Mach</small>`;
+  $('rTarget').textContent = state.target.toFixed(2);
+  $('rSpeed').textContent = `${Math.round(M * SOUND_MS)} m/s`;
+  $('rKmh').textContent = `${Math.round(M * SOUND_MS * 3.6)} km/h`;
+  $('rMu').textContent = M > 1 ? `${(Math.asin(1 / M) * 180 / Math.PI).toFixed(1)}°` : '—';
+  const reg = $('rRegime');
+  const cls = M < 0.8 ? 'sub' : M <= 1.2 ? 'trans' : 'super';
+  reg.className = 'regime ' + cls;
+  reg.textContent = cls === 'sub' ? 'subsonic' : cls === 'trans' ? 'transonic' : 'supersonic';
+}
+
+// ---------------------------------------------------------------------------
+// 2-D x–t diagram along the flight axis (air frame, shifted so the jet is at x = 0 now).
+// In 1-D the characteristics of p_tt = c² p_xx are the straight lines x ∓ c t = const.
+// ---------------------------------------------------------------------------
+const xtPanel = $('xt'), xtCanvas = $('xtCanvas'), xtCtx = xtCanvas.getContext('2d');
+const xtView = { xmin: -140, xmax: 140 };
+const xtLayout = { L: 40, Tp: 8, w: 1, h: 1 };
+const xtUI = { hover: null, pinned: null, autoRange: true, down: null, dragging: false };
+let probeResult = null;
+const UNIT_KM = SOUND_MS / C / 1000;        // scene units → km
+function setXT(on) { xtPanel.classList.toggle('hidden', !on); $('tgXT').checked = on; }
+$('tgXT').addEventListener('change', e => setXT(e.target.checked));
+$('xtClose').addEventListener('click', () => setXT(false));
+
+function niceStep(range, target) {
+  const raw = range / target, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= raw) return m * p;
+  return 10 * p;
+}
+
+function drawXT() {
+  if (xtPanel.classList.contains('hidden')) return;
+  const dpr = Math.min(devicePixelRatio, 2);
+  const cw = xtCanvas.clientWidth, ch = xtCanvas.clientHeight;
+  if (xtCanvas.width !== Math.round(cw * dpr) || xtCanvas.height !== Math.round(ch * dpr)) {
+    xtCanvas.width = Math.round(cw * dpr); xtCanvas.height = Math.round(ch * dpr);
+  }
+  const ctx = xtCtx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cw, ch);
+
+  const n = emissions.length;
+  const ev = emissions.map(e => ({ x: e.x - state.X, a: state.t - e.t, k: e.k }));
+  const Tspan = T_MAX;
+
+  // adapt the x-range to the characteristics currently alive (eased)
+  let lo = -20, hi = 20;
+  for (const e of ev) { lo = Math.min(lo, e.x - C * e.a); hi = Math.max(hi, e.x + C * e.a); }
+  lo = Math.max(lo, -4 * R_MAX); hi = Math.min(hi, 2 * R_MAX);
+  const pad = (hi - lo) * 0.04;
+  if (xtUI.autoRange) {
+    xtView.xmin += (lo - pad - xtView.xmin) * 0.08;
+    xtView.xmax += (hi + pad - xtView.xmax) * 0.08;
+  }
+  const { xmin, xmax } = xtView;
+
+  const L = 40, R = 10, Tp = 8, B = 24;
+  const w = cw - L - R, h = ch - Tp - B;
+  Object.assign(xtLayout, { L, Tp, w, h });
+  const px = x => L + (x - xmin) / (xmax - xmin) * w;
+  const py = a => Tp + (a / Tspan) * h;           // age 0 (now) at the top, past downwards
+
+  // grid + axes labels
+  ctx.font = '10px ui-sans-serif, system-ui, sans-serif';
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(140,170,210,0.12)'; ctx.fillStyle = '#8496ae';
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let s = 0; s <= Tspan + 1e-6; s++) {
+    const y = Math.round(py(s)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + w, y); ctx.stroke();
+    ctx.fillText(s === 0 ? 'now' : `−${s} s`, L - 5, y);
+  }
+  const stepKm = niceStep((xmax - xmin) * UNIT_KM, 6), step = stepKm / UNIT_KM;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (let x = Math.ceil(xmin / step) * step; x <= xmax; x += step) {
+    const X = Math.round(px(x)) + 0.5;
+    ctx.strokeStyle = Math.abs(x) < 1e-6 ? 'rgba(140,170,210,0.3)' : 'rgba(140,170,210,0.12)';
+    ctx.beginPath(); ctx.moveTo(X, Tp); ctx.lineTo(X, Tp + h); ctx.stroke();
+    const v = x * UNIT_KM;
+    ctx.fillText(`${Math.abs(v) < 1e-9 ? 0 : +v.toFixed(2)}`, X, Tp + h + 4);
+  }
+  ctx.textAlign = 'right';
+  ctx.fillText('x − x_jet (km)', L + w, Tp + h + 13);
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(L, Tp, w, h); ctx.clip();
+
+  // silent zone: points ahead of every C⁺ characteristic that have not yet heard the jet
+  // (only where the jet itself is ahead of the front, i.e. the source outruns its sound)
+  const rows = 60, poly = [];
+  for (let r = 0; r <= rows; r++) {
+    const a = (r / rows) * Tspan;
+    let front = -Infinity, jetX = null;
+    for (let i = 0; i < n; i++) {
+      const e = ev[i];
+      if (e.a >= a) front = Math.max(front, e.x + C * (e.a - a));
+    }
+    // jet position at age a: interpolate along the worldline
+    if (a === 0) jetX = 0;
+    else for (let i = n - 1; i >= 0; i--) {
+      if (ev[i].a >= a) {
+        const nx = i + 1 < n ? ev[i + 1] : { x: 0, a: 0 };
+        const f = (ev[i].a - a) / Math.max(ev[i].a - nx.a, 1e-9);
+        jetX = ev[i].x + (nx.x - ev[i].x) * f; break;
+      }
+    }
+    if (jetX !== null && front > -Infinity && front < jetX - 0.05) poly.push([front, a]);
+    else if (poly.length) break;
+  }
+  if (poly.length > 1) {
+    ctx.fillStyle = 'rgba(255,106,61,0.10)';
+    ctx.beginPath();
+    ctx.moveTo(px(xmax), py(poly[0][1]));
+    for (const [x, a] of poly) ctx.lineTo(px(x), py(a));
+    ctx.lineTo(px(xmax), py(poly[poly.length - 1][1]));
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(255,138,99,0.75)'; ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+    ctx.fillText('silent zone', px(xmax) - 6, py(poly[0][1]) + 4);
+  }
+
+  // characteristics from every 2nd emission event
+  ctx.lineWidth = 1;
+  for (const e of ev) {
+    if (e.k % 2) continue;
+    const fade = Math.pow(1 - e.a / T_MAX, 0.6);
+    const x0 = px(e.x), y0 = py(e.a), y1 = py(0);
+    ctx.strokeStyle = `rgba(255,207,107,${0.75 * fade})`;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(px(e.x + C * e.a), y1); ctx.stroke();
+    ctx.strokeStyle = `rgba(111,216,255,${0.75 * fade})`;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(px(e.x - C * e.a), y1); ctx.stroke();
+  }
+
+  // jet worldline and emission events
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ev.forEach((e, i) => (i ? ctx.lineTo(px(e.x), py(e.a)) : ctx.moveTo(px(e.x), py(e.a))));
+  ctx.lineTo(px(0), py(0)); ctx.stroke();
+  ctx.fillStyle = '#ffe2a8';
+  for (const e of ev) if (e.k % 2 === 0) { ctx.beginPath(); ctx.arc(px(e.x), py(e.a), 1.6, 0, Math.PI * 2); ctx.fill(); }
+
+  // current time line + jet marker
+  ctx.strokeStyle = 'rgba(255,207,107,0.6)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(L, py(0) + 0.5); ctx.lineTo(L + w, py(0) + 0.5); ctx.stroke();
+
+  // probes (pinned + hover): domain of dependence, retarded emission events
+  probeResult = null;
+  const probes = [];
+  if (xtUI.pinned) probes.push({ ...xtUI.pinned, pinned: true });
+  if (xtUI.hover && !xtUI.dragging) probes.push({ ...xtUI.hover, pinned: false });
+  for (const pr of probes) {
+    const res = analyseProbe(pr.x, pr.a, ev);
+    if (pr.pinned || !xtUI.pinned) probeResult = res;
+    drawProbe(ctx, pr, res, px, py, L, w, Tp, h);
+  }
+  ctx.restore();
+
+  const jx = px(0), jy = py(0);
+  ctx.fillStyle = '#ffcf6b';
+  ctx.beginPath(); ctx.moveTo(jx + 7, jy + 1); ctx.lineTo(jx - 5, jy - 4); ctx.lineTo(jx - 5, jy + 6); ctx.closePath(); ctx.fill();
+
+  // probe readout box
+  const show = probes.length ? (probes.find(p => !p.pinned) || probes[0]) : null;
+  if (show) drawProbeBox(ctx, show, analyseProbe(show.x, show.a, ev), px, py, L, w, Tp, h);
+}
+
+// --- probe analysis --------------------------------------------------------
+// Solve |x_s(a) − x_p| = c (a − a_p) along the source worldline (piecewise linear in age a).
+function analyseProbe(xp, ap, ev) {
+  const wl = ev.map(e => ({ x: e.x, a: e.a })); wl.push({ x: 0, a: 0 });   // oldest → now
+  const hits = [];
+  for (let i = 0; i + 1 < wl.length; i++) {
+    const p0 = wl[i], p1 = wl[i + 1];                 // p0 older (larger a)
+    if (p0.a <= ap) continue;
+    const vM = (p1.x - p0.x) / Math.max(p0.a - p1.a, 1e-9) / C;   // Mach number on this segment
+    for (const s of [1, -1]) {                         // s = +1: observer ahead of source
+      const h = q => (xp - q.x) - s * C * (q.a - ap);
+      const h0 = h(p0), h1 = h(p1);
+      if (h0 === 0 && h1 === 0) continue;
+      if ((h0 <= 0 && h1 > 0) || (h0 >= 0 && h1 < 0) || (h0 === 0)) {
+        const f = h0 / (h0 - h1);
+        const a = p0.a + (p1.a - p0.a) * f, x = p0.x + (p1.x - p0.x) * f;
+        if (a < ap - 1e-6 || f < 0 || f > 1) continue;
+        const denom = 1 - vM * s;                      // 1-D Doppler: f_obs / f_src = 1 / (1 − M cos θ)
+        if (!hits.some(hh => Math.abs(hh.a - a) < 1e-4)) hits.push({ x, a, M: vM, s, doppler: 1 / denom });
+      }
+    }
+  }
+  hits.sort((p, q) => q.a - p.a);
+  // pressure on the axis at the probe (same superposition as the 3-D field shader)
+  let p = 0;
+  for (const e of ev) {
+    if (e.a <= ap) continue;
+    const r = Math.abs(xp - e.x), s = (r - C * (e.a - ap)) / 0.85;
+    if (Math.abs(s) < 4) p += 2.33 * s * Math.exp(-s * s) * 10 / (r + 10);
+  }
+  return { x: xp, a: ap, hits, p };
+}
+
+function drawProbe(ctx, pr, res, px, py, L, w, Tp, h) {
+  const X = px(pr.x), Y = py(pr.a), Yb = py(T_MAX), Yt = py(0);
+  const col = pr.pinned ? '255,255,255' : '200,220,255';
+  // domain of dependence (past) and domain of influence (future, towards "now")
+  const dl = pr.x - C * (T_MAX - pr.a), dr = pr.x + C * (T_MAX - pr.a);
+  ctx.fillStyle = `rgba(${col},0.07)`;
+  ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(px(dl), Yb); ctx.lineTo(px(dr), Yb); ctx.closePath(); ctx.fill();
+  const il = pr.x - C * pr.a, ir = pr.x + C * pr.a;
+  ctx.fillStyle = 'rgba(255,207,107,0.05)';
+  ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(px(il), Yt); ctx.lineTo(px(ir), Yt); ctx.closePath(); ctx.fill();
+  ctx.setLineDash([4, 3]); ctx.lineWidth = 1.2;
+  ctx.strokeStyle = `rgba(${col},0.85)`;
+  ctx.beginPath(); ctx.moveTo(px(dl), Yb); ctx.lineTo(X, Y); ctx.lineTo(px(dr), Yb); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,207,107,0.45)';
+  ctx.beginPath(); ctx.moveTo(px(il), Yt); ctx.lineTo(X, Y); ctx.lineTo(px(ir), Yt); ctx.stroke();
+  ctx.setLineDash([]);
+  // crosshair
+  ctx.strokeStyle = `rgba(${col},0.18)`; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(L, Y); ctx.lineTo(L + w, Y); ctx.moveTo(X, Tp); ctx.lineTo(X, Tp + h); ctx.stroke();
+  // retarded emission events
+  for (const hit of res.hits) {
+    ctx.strokeStyle = '#ff6a3d'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(px(hit.x), py(hit.a)); ctx.lineTo(X, Y); ctx.stroke();
+    ctx.fillStyle = '#ff6a3d';
+    ctx.beginPath(); ctx.arc(px(hit.x), py(hit.a), 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
+  }
+  ctx.fillStyle = pr.pinned ? '#ffffff' : '#cfe3ff';
+  ctx.beginPath(); ctx.arc(X, Y, pr.pinned ? 4.5 : 3.5, 0, Math.PI * 2); ctx.fill();
+  if (pr.pinned) { ctx.strokeStyle = '#ff6a3d'; ctx.lineWidth = 1.5; ctx.stroke(); }
+}
+
+function drawProbeBox(ctx, pr, res, px, py, L, w, Tp, h) {
+  const lines = [
+    `x = ${(res.x * UNIT_KM).toFixed(2)} km · t = ${res.a < 0.005 ? 'now' : '−' + res.a.toFixed(2) + ' s'}${pr.pinned ? ' (pinned)' : ''}`,
+    `p ≈ ${res.p >= 0 ? '+' : ''}${res.p.toFixed(2)}  ${Math.abs(res.p) < 0.05 ? '' : res.p > 0 ? 'compression' : 'rarefaction'}`,
+  ];
+  if (!res.hits.length) lines.push('no signal from the jet: outside all characteristics');
+  for (const [i, hit] of res.hits.entries()) {
+    const d = hit.doppler;
+    const dTxt = d < 0 ? `×${Math.abs(d).toFixed(2)}, time-reversed` : `×${d.toFixed(2)}`;
+    lines.push(`hears emission #${i + 1} from t = −${hit.a.toFixed(2)} s (M ${hit.M.toFixed(2)}) · Doppler ${dTxt}`);
+  }
+  ctx.font = '11px ui-sans-serif, system-ui, sans-serif';
+  const bw = Math.min(Math.max(...lines.map(l => ctx.measureText(l).width)) + 16, w - 8);
+  const bh = lines.length * 15 + 10;
+  let bx = px(pr.x) + 12, by = py(pr.a) + 12;
+  if (bx + bw > L + w) bx = px(pr.x) - bw - 12;
+  if (bx < L + 4) bx = L + 4;
+  if (by + bh > Tp + h) by = py(pr.a) - bh - 12;
+  if (by < Tp + 2) by = Tp + 2;
+  ctx.fillStyle = 'rgba(8,12,20,0.88)'; ctx.strokeStyle = 'rgba(140,170,210,0.35)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 6); ctx.fill(); ctx.stroke();
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  lines.forEach((l, i) => {
+    ctx.fillStyle = i === 0 ? '#dbe6f5' : i === 1 ? (res.p > 0.05 ? '#ff8a63' : res.p < -0.05 ? '#7fb0ff' : '#8496ae') : '#ffb08f';
+    if (i >= 2 && !res.hits.length) ctx.fillStyle = '#8496ae';
+    ctx.fillText(l, bx + 8, by + 6 + i * 15, bw - 16);
+  });
+}
+
+// --- interaction on the x–t canvas ---------------------------------------
+function xtToData(ev) {
+  const r = xtCanvas.getBoundingClientRect();
+  const { L, Tp, w, h } = xtLayout;
+  const cx = ev.clientX - r.left, cy = ev.clientY - r.top;
+  if (cx < L || cx > L + w || cy < Tp || cy > Tp + h) return null;
+  return {
+    x: xtView.xmin + (cx - L) / w * (xtView.xmax - xtView.xmin),
+    a: (cy - Tp) / h * T_MAX,
+  };
+}
+xtCanvas.addEventListener('pointerdown', ev => {
+  xtCanvas.setPointerCapture(ev.pointerId);
+  xtUI.down = { cx: ev.clientX, moved: false };
+});
+xtCanvas.addEventListener('pointermove', ev => {
+  if (xtUI.down) {
+    const dx = ev.clientX - xtUI.down.cx;
+    if (!xtUI.down.moved && Math.abs(dx) > 3) { xtUI.down.moved = true; xtUI.dragging = true; xtUI.autoRange = false; xtCanvas.classList.add('panning'); }
+    if (xtUI.down.moved) {
+      const shift = -dx / xtLayout.w * (xtView.xmax - xtView.xmin);
+      xtView.xmin += shift; xtView.xmax += shift; xtUI.down.cx = ev.clientX;
+    }
+  }
+  xtUI.hover = xtToData(ev);
+});
+xtCanvas.addEventListener('pointerup', ev => {
+  if (xtUI.down && !xtUI.down.moved) {
+    const d = xtToData(ev);
+    if (d) {
+      const pin = xtUI.pinned;
+      const near = pin && Math.abs(d.x - pin.x) / (xtView.xmax - xtView.xmin) < 0.015 && Math.abs(d.a - pin.a) / T_MAX < 0.03;
+      xtUI.pinned = near ? null : d;
+    }
+  }
+  xtUI.down = null; xtUI.dragging = false; xtCanvas.classList.remove('panning');
+});
+xtCanvas.addEventListener('pointerleave', () => { if (!xtUI.down) xtUI.hover = null; });
+xtCanvas.addEventListener('pointercancel', () => { xtUI.down = null; xtUI.dragging = false; xtUI.hover = null; });
+xtCanvas.addEventListener('wheel', ev => {
+  ev.preventDefault();
+  const d = xtToData(ev);
+  const range = xtView.xmax - xtView.xmin;
+  const cx = d ? d.x : (xtView.xmin + xtView.xmax) / 2;
+  const f = Math.exp(ev.deltaY * 0.0015);
+  const nr = THREE.MathUtils.clamp(range * f, 5, 8 * R_MAX);
+  const k = nr / range;
+  xtView.xmin = cx - (cx - xtView.xmin) * k;
+  xtView.xmax = cx + (xtView.xmax - cx) * k;
+  xtUI.autoRange = false;
+}, { passive: false });
+xtCanvas.addEventListener('dblclick', () => { xtUI.autoRange = true; xtUI.pinned = null; });
+
+// --- probe marker in the 3-D scene ------------------------------------------
+const probeMarker = new THREE.Mesh(new THREE.SphereGeometry(1.1, 20, 14), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+const probeRing = new THREE.Mesh(new THREE.RingGeometry(1.6, 2.1, 32), new THREE.MeshBasicMaterial({ color: 0xff6a3d, side: THREE.DoubleSide, transparent: true, opacity: 0.9 }));
+probeRing.rotation.x = -Math.PI / 2;
+probeMarker.add(probeRing);
+const probeLinePos = new Float32Array(4 * 2 * 3);
+const probeLineGeo = new THREE.BufferGeometry();
+probeLineGeo.setAttribute('position', new THREE.BufferAttribute(probeLinePos, 3).setUsage(THREE.DynamicDrawUsage));
+const probeLines = new THREE.LineSegments(probeLineGeo, new THREE.LineBasicMaterial({ color: 0xff6a3d }));
+probeLines.frustumCulled = false;
+const probeEvents = new THREE.InstancedMesh(new THREE.SphereGeometry(0.9, 14, 10), new THREE.MeshBasicMaterial({ color: 0xff6a3d }), 4);
+probeEvents.frustumCulled = false;
+probeMarker.renderOrder = probeLines.renderOrder = probeEvents.renderOrder = 5;
+scene.add(probeMarker, probeLines, probeEvents);
+const tmpMat = new THREE.Matrix4();
+function updateProbe3D() {
+  const res = xtPanel.classList.contains('hidden') ? null : probeResult;
+  const on = !!res;
+  probeMarker.visible = probeLines.visible = probeEvents.visible = on;
+  if (!on) return;
+  const sm = state.morph * state.morph * (3 - 2 * state.morph);
+  probeMarker.position.set(res.x, -C * res.a * sm, 0);
+  probeRing.visible = sm > 0.5 || res.a < 0.01;
+  let i = 0;
+  for (const hit of res.hits.slice(0, 4)) {
+    const y = -C * hit.a * sm;
+    probeLinePos.set([hit.x, y, 0, res.x, -C * res.a * sm, 0], i * 6);
+    tmpMat.makeTranslation(hit.x, y, 0);
+    probeEvents.setMatrixAt(i, tmpMat);
+    i++;
+  }
+  probeEvents.count = i;
+  probeEvents.instanceMatrix.needsUpdate = true;
+  probeLineGeo.setDrawRange(0, i * 2);
+  probeLineGeo.attributes.position.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
+// Main loop
+// ---------------------------------------------------------------------------
+let prev = performance.now();
+function frame(now) {
+  const real = Math.min((now - prev) / 1000, 0.05);
+  prev = now;
+  if (!state.paused) {
+    let dt = real * state.timeScale;
+    while (dt > 1e-6) { const h = Math.min(dt, 1 / 120); step(h); dt -= h; }
+  }
+  state.morph += THREE.MathUtils.clamp(state.morphTarget - state.morph, -real * 1.5, real * 1.5);
+  updateVisuals();
+  updateReadout(now);
+  drawXT();
+  updateProbe3D();
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);

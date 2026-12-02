@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sonic Characteristics</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div id="info" class="panel">
+  <h1>Sonic Characteristics</h1>
+  <div class="sub">Acoustic wave equation around a moving point source</div>
+  <div class="body">
+    <div class="eq">
+      ∂²p/∂t² = c² ∇²p + q(t) δ(<b>x</b> − <b>x</b><sub>s</sub>(t))<br>
+      characteristic cone: |<b>x</b> − <b>x</b><sub>s</sub>(τ)| = c (t − τ)<br>
+      rays (bicharacteristics): d<b>x</b>/dt = c <b>n</b><br>
+      Mach angle: sin μ = 1 / M
+    </div>
+    <p>The jet emits a pressure pulse every 0.1 s. Each pulse travels along straight rays at speed c; the set of ray tips is a spherical wavefront centred where the pulse was emitted. Above Mach 1 the fronts pile up on their envelope: the Mach cone.</p>
+
+    <h2>Layers</h2>
+    <label class="tg"><input type="checkbox" id="tgField" checked><span class="sw" style="background:linear-gradient(90deg,var(--cold),var(--hot))"></span>Pressure field p(x, t) (slice)</label>
+    <label class="tg"><input type="checkbox" id="tgShells" checked><span class="sw" style="background:var(--cyan)"></span>Wavefronts / characteristic cones</label>
+    <label class="tg"><input type="checkbox" id="tgRays" checked><span class="sw" style="background:var(--accent)"></span>Characteristic rays</label>
+    <label class="tg"><input type="checkbox" id="tgCone" checked><span class="sw" style="background:#ff8a63"></span>Theoretical Mach cone</label>
+    <label class="tg"><input type="checkbox" id="tgXT" checked><span class="sw" style="background:#fff"></span>x–t diagram panel</label>
+    <label class="tg"><input type="checkbox" id="tgGround" checked><span class="sw" style="background:#4a5d78"></span>Ground grid</label>
+
+    <h2>Simulation</h2>
+    <div class="row"><span class="l">Time scale</span><input type="range" id="slTime" min="0.05" max="2" step="0.05" value="1"><output id="oTime">1.00×</output></div>
+    <div class="row"><span class="l">Field gain</span><input type="range" id="slGain" min="0.2" max="4" step="0.1" value="1.4"><output id="oGain">1.4</output></div>
+    <div class="row"><span class="l">Ray density</span><input type="range" id="slRays" min="8" max="32" step="4" value="16"><output id="oRays">16</output></div>
+    <div class="btns">
+      <button id="btnPause">Pause</button>
+      <button id="btnMode">Spacetime view</button>
+      <button id="btnView">Reset camera</button>
+    </div>
+    <div class="hint">
+      Drag: rotate · Right-drag / <kbd>Shift</kbd>+drag: pan · Scroll: zoom<br>
+      <kbd>↑</kbd><kbd>↓</kbd> speed · <kbd>Space</kbd> pause · <kbd>V</kbd> view
+    </div>
+  </div>
+</div>
+
+<div id="modeTag" class="panel">View: <b id="modeName">Physical space (x, y, z)</b></div>
+
+<div id="xt" class="panel">
+  <header><b>x–t diagram · flight axis</b><button class="close" id="xtClose" title="Hide">×</button></header>
+  <div class="legend">
+    <span><i style="background:#ffcf6b"></i>C⁺: dx/dt = +c</span>
+    <span><i style="background:#6fd8ff"></i>C⁻: dx/dt = −c</span>
+    <span><i style="background:#fff;height:3px"></i>jet worldline dx/dt = v</span>
+    <span><i style="background:rgba(255,106,61,.5);height:8px"></i>silent zone</span>
+  </div>
+  <canvas id="xtCanvas"></canvas>
+  <div class="xthint">Hover: domain of dependence &amp; retarded emission · Click: pin probe · Drag: pan · Scroll: zoom · Double-click: reset · Drag corner: resize</div>
+</div>
+
+<div id="dash" class="panel">
+  <svg id="knob" viewBox="0 0 200 200" aria-label="Speed knob" role="slider" tabindex="0"></svg>
+  <div class="readout">
+    <div class="big" id="rMach">0.60<small>Mach</small></div>
+    <div class="kv"><span>target</span><b id="rTarget">0.60</b></div>
+    <div class="kv"><span>speed</span><b id="rSpeed">206 m/s</b></div>
+    <div class="kv"><span></span><b id="rKmh">741 km/h</b></div>
+    <div class="kv"><span>Mach angle μ</span><b id="rMu">—</b></div>
+    <span class="regime sub" id="rRegime">subsonic</span>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>
