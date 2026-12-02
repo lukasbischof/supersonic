@@ -60,10 +60,11 @@ button.on { background: rgba(255, 207, 107, .18); border-color: rgba(255, 207, 1
   min-width: 320px; min-height: 260px; max-width: calc(100vw - 32px); max-height: calc(100vh - 230px); }
 #xt.hidden { display: none; }
 #xt .xthint { color: var(--muted); font-size: 11px; margin-top: 4px; padding-right: 14px; }
-#xt header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+#xt header { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: grab; user-select: none; touch-action: none; }
+#xt header.dragging { cursor: grabbing; }
+#xt.min { height: auto !important; min-height: 0; resize: none; padding-bottom: 10px; }
+#xt.min .legend, #xt.min #xtCanvas, #xt.min .xthint { display: none; }
 #xt header b { font-size: 13px; font-weight: 650; }
-#xt header .close { background: none; border: none; color: var(--muted); font-size: 16px; padding: 0 2px; line-height: 1; }
-#xt header .close:hover { color: var(--text); background: none; }
 #xt .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 11px; margin: 4px 0 6px; }
 #xt .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 5px; }
 #xtCanvas { display: block; width: 100%; flex: 1; min-height: 0; cursor: crosshair; touch-action: none; }
@@ -71,7 +72,6 @@ button.on { background: rgba(255, 207, 107, .18); border-color: rgba(255, 207, 1
 
 @media (max-width: 760px) {
   #info { width: auto; right: 16px; max-height: 38vh; }
-  #info.collapsed .body { display: none; }
   #dash { left: 16px; right: 16px; justify-content: center; }
   #knob { width: 120px; height: 120px; }
   #modeTag { display: none; }
@@ -81,3 +81,13 @@ button.on { background: rgba(255, 207, 107, .18); border-color: rgba(255, 207, 1
 .seg button { flex: 1; border-radius: 0; }
 .seg button:first-child { border-radius: 8px 0 0 8px; }
 .seg button:last-child { border-radius: 0 8px 8px 0; border-left: none; }
+
+/* panel title-bar buttons (minimise / close) */
+.pbtn { background: none; border: 1px solid transparent; color: var(--muted); font-size: 16px; line-height: 1;
+  width: 24px; height: 24px; padding: 0; border-radius: 6px; cursor: pointer; }
+.pbtn:hover { color: var(--text); background: rgba(255,255,255,.08); }
+.pctl { display: flex; gap: 2px; flex: none; }
+#info .pbtn { position: absolute; top: 10px; right: 10px; }
+#info h1 { padding-right: 24px; }
+#info.collapsed .body { display: none; }
+#info.collapsed .sub { margin-bottom: 0; }

@@ -695,6 +695,47 @@ const xtUI = { hover: null, pinned: null, autoRange: true, down: null, dragging:
 let probeResult = null;
 const UNIT_KM = SOUND_MS / C / 1000;        // scene units → km
 function setXT(on) { xtPanel.classList.toggle('hidden', !on); $('tgXT').checked = on; }
+const xtShown = () => !xtPanel.classList.contains('hidden') && !xtPanel.classList.contains('min');
+
+// minimise buttons (x–t panel and main panel)
+function bindMinimise(btn, panel, cls) {
+  btn.addEventListener('click', () => {
+    const min = panel.classList.toggle(cls);
+    btn.textContent = min ? '+' : '−';
+    btn.title = min ? 'Expand' : 'Minimise';
+    btn.setAttribute('aria-expanded', String(!min));
+    if (panel === xtPanel) clampXT();
+  });
+}
+bindMinimise($('xtMin'), xtPanel, 'min');
+bindMinimise($('infoMin'), $('info'), 'collapsed');
+
+// drag the x–t panel by its header
+const xtHead = $('xtHead');
+let xtDrag = null;
+function placeXT(left, top) {
+  const r = xtPanel.getBoundingClientRect();
+  left = Math.min(Math.max(left, 0), Math.max(0, innerWidth - r.width));
+  top = Math.min(Math.max(top, 0), Math.max(0, innerHeight - r.height));
+  Object.assign(xtPanel.style, { left: left + 'px', top: top + 'px', right: 'auto', bottom: 'auto' });
+}
+function clampXT() {
+  if (!xtPanel.style.left) return;                 // still at its default CSS position
+  placeXT(parseFloat(xtPanel.style.left), parseFloat(xtPanel.style.top));
+}
+xtHead.addEventListener('pointerdown', ev => {
+  if (ev.button !== 0 || ev.target.closest('button')) return;
+  const r = xtPanel.getBoundingClientRect();
+  xtDrag = { dx: ev.clientX - r.left, dy: ev.clientY - r.top };
+  xtHead.setPointerCapture(ev.pointerId);
+  xtHead.classList.add('dragging');
+  ev.preventDefault();
+});
+xtHead.addEventListener('pointermove', ev => { if (xtDrag) placeXT(ev.clientX - xtDrag.dx, ev.clientY - xtDrag.dy); });
+const endXTDrag = () => { xtDrag = null; xtHead.classList.remove('dragging'); };
+xtHead.addEventListener('pointerup', endXTDrag);
+xtHead.addEventListener('pointercancel', endXTDrag);
+addEventListener('resize', clampXT);
 $('tgXT').addEventListener('change', e => setXT(e.target.checked));
 $('xtClose').addEventListener('click', () => setXT(false));
 
@@ -705,7 +746,7 @@ function niceStep(range, target) {
 }
 
 function drawXT() {
-  if (xtPanel.classList.contains('hidden')) return;
+  if (!xtShown()) return;
   const dpr = Math.min(devicePixelRatio, 2);
   const cw = xtCanvas.clientWidth, ch = xtCanvas.clientHeight;
   if (xtCanvas.width !== Math.round(cw * dpr) || xtCanvas.height !== Math.round(ch * dpr)) {
@@ -1002,7 +1043,7 @@ probeMarker.renderOrder = probeLines.renderOrder = probeEvents.renderOrder = 5;
 scene.add(probeMarker, probeLines, probeEvents);
 const tmpMat = new THREE.Matrix4();
 function updateProbe3D() {
-  const res = xtPanel.classList.contains('hidden') ? null : probeResult;
+  const res = xtShown() ? probeResult : null;
   const on = !!res;
   probeMarker.visible = probeLines.visible = probeEvents.visible = on;
   if (!on) return;
