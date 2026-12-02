@@ -22,7 +22,8 @@
     <p>The jet emits a pressure pulse every 0.1 s. Each pulse travels along straight rays at speed c; the set of ray tips is a spherical wavefront centred where the pulse was emitted. Above Mach 1 the fronts pile up on their envelope: the Mach cone.</p>
 
     <h2>Layers</h2>
-    <label class="tg"><input type="checkbox" id="tgField" checked><span class="sw" style="background:linear-gradient(90deg,var(--cold),var(--hot))"></span>Pressure field p(x, t) (slice)</label>
+    <label class="tg"><input type="checkbox" id="tgField" checked><span class="sw" style="background:linear-gradient(90deg,var(--cold),var(--hot))"></span>Pressure field p(x, t)</label>
+    <div class="row seg-row"><span class="l">Field view</span><div class="seg"><button id="btnSlice" class="on">Slice</button><button id="btnVolume">3D volume</button></div></div>
     <label class="tg"><input type="checkbox" id="tgShells" checked><span class="sw" style="background:var(--cyan)"></span>Wavefronts / characteristic cones</label>
     <label class="tg"><input type="checkbox" id="tgRays" checked><span class="sw" style="background:var(--accent)"></span>Characteristic rays</label>
     <label class="tg"><input type="checkbox" id="tgCone" checked><span class="sw" style="background:#ff8a63"></span>Theoretical Mach cone</label>
@@ -40,7 +41,7 @@
     </div>
     <div class="hint">
       Drag: rotate · Right-drag / <kbd>Shift</kbd>+drag: pan · Scroll: zoom<br>
-      <kbd>↑</kbd><kbd>↓</kbd> speed · <kbd>Space</kbd> pause · <kbd>V</kbd> view
+      <kbd>↑</kbd><kbd>↓</kbd> speed · <kbd>Space</kbd> pause · <kbd>V</kbd> view · <kbd>F</kbd> slice / 3D
     </div>
   </div>
 </div>

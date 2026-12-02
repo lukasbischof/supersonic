@@ -120,12 +120,31 @@ scene.add(jet);
 // evaluated per pixel on the horizontal plane through the jet.
 // ---------------------------------------------------------------------------
 const emUniform = Array.from({ length: MAX_EM }, () => new THREE.Vector4());
+// Shared GLSL: all sources lie on the flight axis, so p only depends on
+// q = (x, distance from the axis). Used by both the slice and the 3-D volume bake.
+const PRESSURE_GLSL = /* glsl */`
+  uniform vec4 uEm[${MAX_EM}];
+  uniform int uCount;
+  uniform float uC, uW;
+  float pressureAt(vec2 q) {
+    float p = 0.0;
+    for (int i = 0; i < ${MAX_EM}; i++) {
+      if (i >= uCount) break;
+      vec4 e = uEm[i];
+      float r = length(q - e.xy);
+      float s = (r - uC * e.z) / uW;           // distance from the characteristic surface
+      if (abs(s) < 4.0) {
+        float pulse = 2.33 * s * exp(-s * s);   // N-wave-like pulse (compression leads)
+        p += pulse * 10.0 / (r + 10.0);         // geometric spreading ~ 1/r (regularised)
+      }
+    }
+    return p;
+  }`;
+const fieldUniforms = () => ({ uEm: { value: emUniform }, uCount: { value: 0 }, uC: { value: C }, uW: { value: 0.85 } });
+
 const fieldMat = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, side: THREE.DoubleSide,
-  uniforms: {
-    uEm: { value: emUniform }, uCount: { value: 0 }, uC: { value: C },
-    uW: { value: 0.85 }, uGain: { value: 1.4 }, uOpacity: { value: 1 }, uRmax: { value: R_MAX },
-  },
+  uniforms: { ...fieldUniforms(), uGain: { value: 1.4 }, uOpacity: { value: 1 }, uRmax: { value: R_MAX } },
   vertexShader: /* glsl */`
     varying vec2 vP;
     void main() {
@@ -134,22 +153,11 @@ const fieldMat = new THREE.ShaderMaterial({
       gl_Position = projectionMatrix * viewMatrix * wp;
     }`,
   fragmentShader: /* glsl */`
-    uniform vec4 uEm[${MAX_EM}];
-    uniform int uCount;
-    uniform float uC, uW, uGain, uOpacity, uRmax;
+    ${PRESSURE_GLSL}
+    uniform float uGain, uOpacity, uRmax;
     varying vec2 vP;
     void main() {
-      float p = 0.0;
-      for (int i = 0; i < ${MAX_EM}; i++) {
-        if (i >= uCount) break;
-        vec4 e = uEm[i];
-        float r = length(vP - e.xy);
-        float s = (r - uC * e.z) / uW;           // distance from the characteristic surface
-        if (abs(s) < 4.0) {
-          float pulse = 2.33 * s * exp(-s * s);   // N-wave-like pulse (compression leads)
-          p += pulse * 10.0 / (r + 10.0);         // geometric spreading ~ 1/r (regularised)
-        }
-      }
+      float p = pressureAt(vP);
       float v = tanh(p * uGain);
       vec3 hot = vec3(1.0, 0.42, 0.24), cold = vec3(0.30, 0.55, 1.0);
       vec3 col = v > 0.0 ? hot : cold;
@@ -163,6 +171,94 @@ const field = new THREE.Mesh(new THREE.PlaneGeometry(2 * R_MAX + 20, 2 * R_MAX +
 field.rotation.x = -Math.PI / 2;
 field.renderOrder = 1;
 scene.add(field);
+
+// ---------------------------------------------------------------------------
+// 3-D pressure volume.
+// Pass 1 bakes p(x, ρ) (ρ = distance from the flight axis) into a 2-D texture.
+// Pass 2 raymarches a sphere around the jet and samples p(x, |(y, z)|).
+// ---------------------------------------------------------------------------
+const VOL_R = R_MAX * 1.05;
+const VOL_X0 = -VOL_R, VOL_X1 = VOL_R;
+const bakeRT = new THREE.WebGLRenderTarget(1024, 512, {
+  type: THREE.HalfFloatType, format: THREE.RGBAFormat,
+  minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false,
+});
+const bakeMat = new THREE.ShaderMaterial({
+  uniforms: { ...fieldUniforms(), uX: { value: new THREE.Vector2(VOL_X0, VOL_X1) }, uRho: { value: VOL_R } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: /* glsl */`
+    ${PRESSURE_GLSL}
+    uniform vec2 uX; uniform float uRho;
+    varying vec2 vUv;
+    void main() {
+      vec2 q = vec2(mix(uX.x, uX.y, vUv.x), vUv.y * uRho);
+      gl_FragColor = vec4(pressureAt(q), 0.0, 0.0, 1.0);
+    }`,
+});
+bakeMat.uniforms.uEm = fieldMat.uniforms.uEm;
+bakeMat.uniforms.uCount = fieldMat.uniforms.uCount;
+const bakeScene = new THREE.Scene();
+const bakeQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bakeMat);
+bakeQuad.frustumCulled = false;
+bakeScene.add(bakeQuad);
+const bakeCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const volumeMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, depthTest: false, side: THREE.BackSide,
+  uniforms: {
+    uTex: { value: bakeRT.texture }, uX: { value: new THREE.Vector2(VOL_X0, VOL_X1) },
+    uR: { value: VOL_R }, uRmax: { value: R_MAX },
+    uGain: { value: 1.4 }, uOpacity: { value: 1 }, uDensity: { value: 0.18 },
+  },
+  vertexShader: /* glsl */`
+    varying vec3 vW;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vW = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uTex;
+    uniform vec2 uX;
+    uniform float uR, uRmax, uGain, uOpacity, uDensity;
+    varying vec3 vW;
+    const int STEPS = 220;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec3 ro = cameraPosition;
+      vec3 rd = normalize(vW - ro);
+      // ray / sphere (centred on the jet at the origin)
+      float b = dot(ro, rd), c = dot(ro, ro) - uR * uR, h = b * b - c;
+      if (h <= 0.0) discard;
+      h = sqrt(h);
+      float t0 = max(-b - h, 0.0), t1 = -b + h;
+      if (t1 <= t0) discard;
+      float dt = (t1 - t0) / float(STEPS);
+      float t = t0 + dt * hash(gl_FragCoord.xy);   // jitter hides banding
+      vec3 hot = vec3(1.0, 0.42, 0.24), cold = vec3(0.30, 0.55, 1.0);
+      vec4 acc = vec4(0.0);
+      for (int i = 0; i < STEPS; i++) {
+        vec3 p = ro + rd * t;
+        t += dt;
+        float d = length(p);
+        vec2 uv = vec2((p.x - uX.x) / (uX.y - uX.x), length(p.yz) / uR);
+        float v = tanh(texture2D(uTex, uv).r * uGain);
+        float edge = 1.0 - smoothstep(uRmax * 0.85, uRmax * 1.05, d);
+        float k = smoothstep(0.1, 0.8, abs(v)) * edge;
+        float a = 1.0 - exp(-k * uDensity * dt);
+        vec3 col = (v > 0.0 ? hot : cold) * (0.55 + 0.9 * abs(v));
+        acc.rgb += (1.0 - acc.a) * a * col;
+        acc.a += (1.0 - acc.a) * a;
+        if (acc.a > 0.97) break;
+      }
+      if (acc.a < 0.002) discard;
+      gl_FragColor = vec4(acc.rgb / acc.a, acc.a * uOpacity);
+    }`,
+});
+const volume = new THREE.Mesh(new THREE.SphereGeometry(VOL_R + 1, 48, 32), volumeMat);
+volume.renderOrder = 1;
+volume.frustumCulled = false;
+scene.add(volume);
 
 // ---------------------------------------------------------------------------
 // Ground grid that scrolls backwards (we ride along with the jet)
@@ -324,6 +420,7 @@ scene.add(axisLabel);
 const state = {
   t: 0, X: 0, M: 0.6, target: 0.6, lastEmit: 0, k: 0,
   paused: false, timeScale: 1, morph: 0, morphTarget: 0,
+  fieldMode: 'slice',
   show: { field: true, shells: true, rays: true, cone: true, ground: true },
 };
 const emissions = [];   // { x: world x of emission, t: emission time, k: index }
@@ -357,7 +454,12 @@ function updateVisuals() {
     if (i < n) { const e = emissions[i]; emUniform[i].set(e.x - state.X, 0, state.t - e.t, 0); }
   }
   fieldMat.uniforms.uCount.value = n;
-  field.visible = state.show.field;
+  // 3-D volume only exists in physical space; in the spacetime view fall back to the slice (the "now" plane)
+  const vol = state.fieldMode === 'volume';
+  fieldMat.uniforms.uOpacity.value = vol ? smooth : 1;
+  field.visible = state.show.field && (!vol || smooth > 0.01);
+  volumeMat.uniforms.uOpacity.value = 1 - smooth;
+  volume.visible = state.show.field && vol && smooth < 0.99;
 
   groundMat.uniforms.uOff.value = state.X % 10;
   groundMat.uniforms.uOpacity.value = 1 - smooth;
@@ -525,7 +627,7 @@ bindToggle('tgField', 'field'); bindToggle('tgShells', 'shells'); bindToggle('tg
 bindToggle('tgCone', 'cone'); bindToggle('tgGround', 'ground');
 
 $('slTime').addEventListener('input', e => { state.timeScale = +e.target.value; $('oTime').textContent = state.timeScale.toFixed(2) + '×'; });
-$('slGain').addEventListener('input', e => { fieldMat.uniforms.uGain.value = +e.target.value; $('oGain').textContent = (+e.target.value).toFixed(1); });
+$('slGain').addEventListener('input', e => { fieldMat.uniforms.uGain.value = volumeMat.uniforms.uGain.value = +e.target.value; $('oGain').textContent = (+e.target.value).toFixed(1); });
 $('slRays').addEventListener('input', e => { buildDirs(+e.target.value); $('oRays').textContent = e.target.value; });
 
 function togglePause() { state.paused = !state.paused; $('btnPause').textContent = state.paused ? 'Play' : 'Pause'; $('btnPause').classList.toggle('on', state.paused); }
@@ -536,6 +638,14 @@ function toggleMode() {
   $('modeName').textContent = st ? 'Spacetime (x, t, z) — air frame' : 'Physical space (x, y, z)';
   setView(st ? 'spacetime' : 'physical');
 }
+function setFieldMode(mode) {
+  state.fieldMode = mode;
+  $('btnSlice').classList.toggle('on', mode === 'slice');
+  $('btnVolume').classList.toggle('on', mode === 'volume');
+}
+function toggleFieldMode() { setFieldMode(state.fieldMode === 'slice' ? 'volume' : 'slice'); }
+$('btnSlice').addEventListener('click', () => setFieldMode('slice'));
+$('btnVolume').addEventListener('click', () => setFieldMode('volume'));
 $('btnPause').addEventListener('click', togglePause);
 $('btnMode').addEventListener('click', toggleMode);
 $('btnView').addEventListener('click', () => setView(state.morphTarget ? 'spacetime' : 'physical'));
@@ -546,6 +656,7 @@ addEventListener('keydown', e => {
   else if (e.code === 'ArrowDown' || e.code === 'ArrowLeft') { setTarget(state.target - 0.05); e.preventDefault(); }
   else if (e.code === 'Space') { togglePause(); e.preventDefault(); }
   else if (e.code === 'KeyV') toggleMode();
+  else if (e.code === 'KeyF') toggleFieldMode();
 });
 
 addEventListener('resize', () => {
@@ -929,6 +1040,11 @@ function frame(now) {
   drawXT();
   updateProbe3D();
   controls.update();
+  if (volume.visible) {                       // bake p(x, ρ) for the volume raymarch
+    renderer.setRenderTarget(bakeRT);
+    renderer.render(bakeScene, bakeCam);
+    renderer.setRenderTarget(null);
+  }
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
