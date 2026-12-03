@@ -22,6 +22,14 @@ canvas#scene { display: block; width: 100vw; height: 100vh; touch-action: none; 
 .eq { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; background: rgba(255,255,255,.04);
   border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; line-height: 1.7; }
 .eq b { color: var(--accent); font-weight: 600; }
+.eq .eq-l { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 10.5px; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .8px; margin-top: 6px; }
+.eq .eq-l:first-child { margin-top: 0; }
+.eq .tex { overflow-x: auto; overflow-y: hidden; }
+.eq .katex { font-size: 1.08em; }
+.eq .katex-display { margin: 2px 0 4px; text-align: left; }
+.eq .katex-display > .katex { text-align: left; }
+.eq .katex .mathbf { color: var(--accent); }
 h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); margin: 14px 0 6px; font-weight: 600; }
 label.tg { display: flex; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; user-select: none; }
 label.tg input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }

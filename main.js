@@ -622,6 +622,13 @@ knob.addEventListener('wheel', ev => { ev.preventDefault(); setTarget(state.targ
 // Panel controls
 // ---------------------------------------------------------------------------
 const $ = id => document.getElementById(id);
+
+// typeset the equations (falls back to the plain-text versions if KaTeX failed to load)
+if (window.katex) {
+  for (const el of document.querySelectorAll('.tex[data-tex]')) {
+    try { katex.render(el.dataset.tex, el, { displayMode: true, throwOnError: false }); } catch { /* keep fallback text */ }
+  }
+}
 const bindToggle = (id, key) => $(id).addEventListener('change', e => { state.show[key] = e.target.checked; });
 bindToggle('tgField', 'field'); bindToggle('tgShells', 'shells'); bindToggle('tgRays', 'rays');
 bindToggle('tgCone', 'cone'); bindToggle('tgGround', 'ground');

@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sonic Characteristics</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -15,10 +17,14 @@
   <div class="sub">Acoustic wave equation around a moving point source</div>
   <div class="body">
     <div class="eq">
-      ∂²p/∂t² = c² ∇²p + q(t) δ(<b>x</b> − <b>x</b><sub>s</sub>(t))<br>
-      characteristic cone: |<b>x</b> − <b>x</b><sub>s</sub>(τ)| = c (t − τ)<br>
-      rays (bicharacteristics): d<b>x</b>/dt = c <b>n</b><br>
-      Mach angle: sin μ = 1 / M
+      <div class="eq-l">wave equation</div>
+      <div class="tex" data-tex="\frac{\partial^2 p}{\partial t^2} = c^2\,\nabla^2 p + q(t)\,\delta\big(\mathbf{x} - \mathbf{x}_s(t)\big)">∂²p/∂t² = c² ∇²p + q(t) δ(x − xₛ(t))</div>
+      <div class="eq-l">characteristic cone</div>
+      <div class="tex" data-tex="\lvert \mathbf{x} - \mathbf{x}_s(\tau) \rvert = c\,(t - \tau)">|x − xₛ(τ)| = c (t − τ)</div>
+      <div class="eq-l">rays (bicharacteristics)</div>
+      <div class="tex" data-tex="\frac{d\mathbf{x}}{dt} = c\,\mathbf{n}">dx/dt = c n</div>
+      <div class="eq-l">Mach angle</div>
+      <div class="tex" data-tex="\sin\mu = \frac{1}{M}">sin μ = 1 / M</div>
     </div>
     <p>The jet emits a pressure pulse every 0.1 s. Each pulse travels along straight rays at speed c; the set of ray tips is a spherical wavefront centred where the pulse was emitted. Above Mach 1 the fronts pile up on their envelope: the Mach cone.</p>
 
